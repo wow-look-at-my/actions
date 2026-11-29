@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {test} from 'node:test';
-import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut} from './cargo';
+import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut, unitEntries} from './cargo';
 
 const H_APP = 'aaaaaaaaaaaaaaaa';
 const H_SERDE = '1111111111111111';
@@ -36,6 +36,35 @@ test('an entry hash is the 16-hex stem suffix, with or without an extension', ()
 	assert.strictEqual(entryHash(`serde-${H_SERDE}`), H_SERDE);
 	assert.strictEqual(entryHash('.cargo-lock'), null);
 	assert.strictEqual(entryHash('serde-1111'), null);
+});
+
+test('an entry answers to the hash cargo printed, whatever length that hash has', () => {
+	const longer = '0123456789abcdef0123456789abcdef';
+	assert.strictEqual(entryHash(`libserde-${longer}.rlib`), longer);
+	assert.strictEqual(entryHash(`serde-${longer}`), longer);
+	assert.strictEqual(entryHash('serde-0123456'), null, 'a token shorter than any cargo hash is not one');
+});
+
+test('a unit whose hash is longer than the old 16-hex form is still read', () => {
+	const line = JSON.stringify({reason: 'compiler-artifact', package_id: 'path+file:///w/app#0.1.0', fresh: true, filenames: [`/t/debug/deps/libapp-0123456789abcdef0123456789abcdef.rlib`]});
+	assert.deepStrictEqual([...parseUnits(line).workspace], ['0123456789abcdef0123456789abcdef']);
+});
+
+test("an artifact in the per-package build dir answers to that dir's hash", () => {
+	const hash = '61757a1a6672fb18';
+	const line = JSON.stringify({
+		reason: 'compiler-artifact',
+		package_id: 'path+file:///w/lib#stash-lib@0.1.0',
+		fresh: true,
+		filenames: [`/t/debug/build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`, `/t/debug/build/stash-lib/${hash}/out/libstash_lib-${hash}.rmeta`]
+	});
+	assert.deepStrictEqual([...parseUnits(line).workspace], [hash]);
+});
+
+test('an out dir in the per-package build dir names its unit too', () => {
+	const hash = '61757a1a6672fb18';
+	const line = JSON.stringify({reason: 'build-script-executed', package_id: 'registry+https://x#buildy@1.0.0', out_dir: `/t/debug/build/buildy/${hash}/out`});
+	assert.deepStrictEqual([...parseUnits(line).registry], [hash]);
 });
 
 test('profile dirs are the parents of cached deps, build and .fingerprint paths', () => {
@@ -92,6 +121,39 @@ test('sorting keeps live registry entries, sets the workspace aside and drops th
 	assert.strictEqual(fs.statSync(path.join(profile, workspace[0])).mtimeMs, before, 'a put-back entry has a new mtime, so cargo rebuilds it');
 	assert.ok(!fs.existsSync(stash), 'the stash was left behind');
 	assert.strictEqual(putBack(stash, profile), 0, 'a missing stash is nothing to put back');
+});
+
+test('profile entries answer to the hash cargo put in them, in either layout', () => {
+	const root = tmp('entries');
+	const profile = path.join(root, 'target/debug');
+	const hash = '61757a1a6672fb18';
+	touch(path.join(profile, `deps/libserde-${H_SERDE}.rlib`));
+	touch(path.join(profile, `build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`));
+	touch(path.join(profile, '.fingerprint/.cargo-lock'));
+	assert.deepStrictEqual(
+		unitEntries(profile).map((entry) => [entry.rel, entry.hash]),
+		[
+			[`deps/libserde-${H_SERDE}.rlib`, H_SERDE],
+			[`build/stash-lib/${hash}`, hash]
+		]
+	);
+});
+
+test('a workspace unit kept in the per-package build dir is stashed and put back', () => {
+	const root = tmp('nested');
+	const profile = path.join(root, 'target/debug');
+	const stash = path.join(root, 'stash');
+	const hash = '61757a1a6672fb18';
+	const unit = path.join(profile, `build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`);
+	touch(unit);
+	touch(path.join(profile, `deps/libserde-${H_SERDE}.rlib`));
+	const units = parseUnits(messages(profile));
+	units.workspace.add(hash);
+	assert.deepStrictEqual(sortOut(profile, units, stash), {stashed: 1, removed: 0});
+	assert.ok(!fs.existsSync(path.join(profile, `build/stash-lib/${hash}`)), 'the workspace unit stayed in the cached dir');
+	assert.ok(fs.existsSync(path.join(profile, `deps/libserde-${H_SERDE}.rlib`)), 'a registry entry the build used was taken');
+	assert.strictEqual(putBack(stash, profile), 1);
+	assert.ok(fs.existsSync(unit), 'the workspace unit did not come back, so the next step compiles it again');
 });
 
 test('sorting refuses a query that named no unit, which would delete every entry', () => {
@@ -151,6 +213,26 @@ test('the key follows profile tables and ignores lint tables and comments', () =
 	assert.ok(keyInputs(root, {CARGO_PROFILE_DEV_DEBUG: '0'}).includes('CARGO_PROFILE_DEV_DEBUG=0'), 'the key inputs omit the profile environment');
 });
 
+// What cargo printed for the recorded calls. A replay that names no unit is only diagnosable
+// from its own output, so the failure below shows it instead of only the missing count.
+function replayOutput(calls: Parameters<typeof queryUnits>[0], cargo: string): string {
+	let printed = '';
+	const seen = new Set<string>();
+	for (const call of calls) {
+		const args = replayArgs(call.args);
+		if (args === null) {
+			continue;
+		}
+		const id = JSON.stringify([call.cwd, args, call.env]);
+		if (seen.has(id)) {
+			continue;
+		}
+		seen.add(id);
+		printed += childProcess.execFileSync(cargo, args, {cwd: call.cwd, env: call.env, encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit']});
+	}
+	return printed;
+}
+
 test('a build through the shim replays to its units, and after the put-back cargo builds nothing', () => {
 	const root = tmp('cargo');
 	workspace(root);
@@ -177,7 +259,10 @@ test('a build through the shim replays to its units, and after the put-back carg
 
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
-	assert.strictEqual(units.workspace.size > 0, true, 'the query named no workspace unit');
+	if (units.workspace.size === 0) {
+		const printed = replayOutput(calls, realCargo).trim().split('\n').slice(0, 20).join('\n');
+		assert.fail(`the query named no workspace unit, so nothing tells a workspace entry from a stale one; cargo printed:\n${printed}`);
+	}
 
 	const profile = path.join(target, 'debug');
 	const stash = path.join(root, 'stash');
