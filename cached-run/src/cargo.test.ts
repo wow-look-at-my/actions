@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {test} from 'node:test';
-import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut} from './cargo';
+import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut, unitEntries} from './cargo';
 
 const H_APP = 'aaaaaaaaaaaaaaaa';
 const H_SERDE = '1111111111111111';
@@ -48,6 +48,23 @@ test('an entry answers to the hash cargo printed, whatever length that hash has'
 test('a unit whose hash is longer than the old 16-hex form is still read', () => {
 	const line = JSON.stringify({reason: 'compiler-artifact', package_id: 'path+file:///w/app#0.1.0', fresh: true, filenames: [`/t/debug/deps/libapp-0123456789abcdef0123456789abcdef.rlib`]});
 	assert.deepStrictEqual([...parseUnits(line).workspace], ['0123456789abcdef0123456789abcdef']);
+});
+
+test("an artifact in the per-package build dir answers to that dir's hash", () => {
+	const hash = '61757a1a6672fb18';
+	const line = JSON.stringify({
+		reason: 'compiler-artifact',
+		package_id: 'path+file:///w/lib#stash-lib@0.1.0',
+		fresh: true,
+		filenames: [`/t/debug/build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`, `/t/debug/build/stash-lib/${hash}/out/libstash_lib-${hash}.rmeta`]
+	});
+	assert.deepStrictEqual([...parseUnits(line).workspace], [hash]);
+});
+
+test('an out dir in the per-package build dir names its unit too', () => {
+	const hash = '61757a1a6672fb18';
+	const line = JSON.stringify({reason: 'build-script-executed', package_id: 'registry+https://x#buildy@1.0.0', out_dir: `/t/debug/build/buildy/${hash}/out`});
+	assert.deepStrictEqual([...parseUnits(line).registry], [hash]);
 });
 
 test('profile dirs are the parents of cached deps, build and .fingerprint paths', () => {
@@ -104,6 +121,39 @@ test('sorting keeps live registry entries, sets the workspace aside and drops th
 	assert.strictEqual(fs.statSync(path.join(profile, workspace[0])).mtimeMs, before, 'a put-back entry has a new mtime, so cargo rebuilds it');
 	assert.ok(!fs.existsSync(stash), 'the stash was left behind');
 	assert.strictEqual(putBack(stash, profile), 0, 'a missing stash is nothing to put back');
+});
+
+test('profile entries answer to the hash cargo put in them, in either layout', () => {
+	const root = tmp('entries');
+	const profile = path.join(root, 'target/debug');
+	const hash = '61757a1a6672fb18';
+	touch(path.join(profile, `deps/libserde-${H_SERDE}.rlib`));
+	touch(path.join(profile, `build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`));
+	touch(path.join(profile, '.fingerprint/.cargo-lock'));
+	assert.deepStrictEqual(
+		unitEntries(profile).map((entry) => [entry.rel, entry.hash]),
+		[
+			[`deps/libserde-${H_SERDE}.rlib`, H_SERDE],
+			[`build/stash-lib/${hash}`, hash]
+		]
+	);
+});
+
+test('a workspace unit kept in the per-package build dir is stashed and put back', () => {
+	const root = tmp('nested');
+	const profile = path.join(root, 'target/debug');
+	const stash = path.join(root, 'stash');
+	const hash = '61757a1a6672fb18';
+	const unit = path.join(profile, `build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`);
+	touch(unit);
+	touch(path.join(profile, `deps/libserde-${H_SERDE}.rlib`));
+	const units = parseUnits(messages(profile));
+	units.workspace.add(hash);
+	assert.deepStrictEqual(sortOut(profile, units, stash), {stashed: 1, removed: 0});
+	assert.ok(!fs.existsSync(path.join(profile, `build/stash-lib/${hash}`)), 'the workspace unit stayed in the cached dir');
+	assert.ok(fs.existsSync(path.join(profile, `deps/libserde-${H_SERDE}.rlib`)), 'a registry entry the build used was taken');
+	assert.strictEqual(putBack(stash, profile), 1);
+	assert.ok(fs.existsSync(unit), 'the workspace unit did not come back, so the next step compiles it again');
 });
 
 test('sorting refuses a query that named no unit, which would delete every entry', () => {

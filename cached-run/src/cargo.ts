@@ -5,13 +5,14 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// The token is cargo's to choose, so its length and alphabet are not pinned
-// here.
+// The token is cargo's to choose, so its length and alphabet are not pinned here.
 const HASH = /-([0-9A-Za-z]{8,64})(?:\.[^/]*)?$/;
+// A hash on its own names a path segment in the newer layout: build/<name>/<hash>/out.
+const BARE_HASH = /^([0-9A-Za-z]{8,64})$/;
 const SUBDIRS = ['deps', 'build', '.fingerprint'];
 
 export function entryHash(name: string): string | null {
-	const match = HASH.exec(name);
+	const match = HASH.exec(name) ?? BARE_HASH.exec(name);
 	return match === null ? null : match[1];
 }
 
@@ -177,6 +178,22 @@ export function isMemberEntry(entry: string, members: string[]): boolean {
 	return false;
 }
 
+// The unit hash an artifact path carries.
+const ARTIFACT_HASH = [
+	/\/(?:deps|build)\/(?:.*\/)?[^/]*-([0-9A-Za-z]{8,64})/,
+	/\/(?:deps|build)\/(?:.*\/)?([0-9A-Za-z]{8,64})(?:\/|$)/
+];
+
+export function artifactHash(file: string): string | null {
+	for (const pattern of ARTIFACT_HASH) {
+		const match = pattern.exec(file);
+		if (match !== null) {
+			return match[1];
+		}
+	}
+	return null;
+}
+
 /** Reads cargo's JSON messages. Every unit the build used appears, fresh or compiled. */
 export function parseUnits(messages: string): Units {
 	const units: Units = {workspace: new Set(), registry: new Set(), names: new Map(), compiled: [], members: []};
@@ -194,13 +211,13 @@ export function parseUnits(messages: string): Units {
 			units.compiled.push(String(msg.package_id));
 		}
 		for (const file of files) {
-			const match = /\/(?:deps|build)\/[^/]*-([0-9A-Za-z]{8,64})/.exec(file);
-			if (match === null) {
+			const hash = artifactHash(file);
+			if (hash === null) {
 				continue;
 			}
-			(isWorkspace ? units.workspace : units.registry).add(match[1]);
+			(isWorkspace ? units.workspace : units.registry).add(hash);
 			if (!isWorkspace) {
-				units.names.set(match[1], String(msg.package_id));
+				units.names.set(hash, String(msg.package_id));
 			}
 		}
 	}
@@ -241,6 +258,48 @@ export interface SortResult {
 	removed: number;
 }
 
+export interface UnitEntry {
+	/** Path below the profile dir, e.g. `deps/libserde-<hash>.rlib`. */
+	rel: string;
+	/** The unit hash this entry answers to. */
+	hash: string;
+	/** The name the member check reads: the entry itself, or `<name>-<hash>` for a nested one. */
+	stem: string;
+}
+
+/**
+ * The entries a profile dir holds that answer to a unit hash. Cargo names an entry after the
+ * hash, or, in the newer layout, keeps the unit's artifacts in `build/<name>/<hash>/out`. This
+ * happens where the hash is a directory of its own below the package name.
+ */
+export function unitEntries(dir: string): UnitEntry[] {
+	const found: UnitEntry[] = [];
+	for (const sub of SUBDIRS) {
+		const from = path.join(dir, sub);
+		if (!fs.existsSync(from)) {
+			continue;
+		}
+		for (const name of fs.readdirSync(from)) {
+			const hash = entryHash(name);
+			if (hash !== null) {
+				found.push({rel: `${sub}/${name}`, hash, stem: name});
+				continue;
+			}
+			const nested = path.join(from, name);
+			if (!fs.statSync(nested).isDirectory()) {
+				continue;
+			}
+			for (const child of fs.readdirSync(nested)) {
+				const childHash = entryHash(child);
+				if (childHash !== null) {
+					found.push({rel: `${sub}/${name}/${child}`, hash: childHash, stem: `${name}-${childHash}`});
+				}
+			}
+		}
+	}
+	return found;
+}
+
 /**
  * Leaves only this build's registry units in a profile dir. Workspace units move to `stash`,
  * because the next step needs them. An entry no unit claims is left from an older dependency set.
@@ -250,25 +309,19 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 	if (units.workspace.size + units.registry.size === 0) {
 		throw new Error('cargo reported no unit, so every entry would read as stale');
 	}
-	for (const sub of SUBDIRS) {
-		const from = path.join(dir, sub);
-		if (!fs.existsSync(from)) {
+	for (const entry of unitEntries(dir)) {
+		if (units.registry.has(entry.hash)) {
 			continue;
 		}
-		for (const name of fs.readdirSync(from)) {
-			const hash = entryHash(name);
-			if (hash === null || units.registry.has(hash)) {
-				continue;
-			}
-			const entry = path.join(from, name);
-			if (units.workspace.has(hash) || isMemberEntry(name, units.members)) {
-				fs.mkdirSync(path.join(stash, sub), {recursive: true});
-				fs.renameSync(entry, path.join(stash, sub, name));
-				result.stashed++;
-			} else {
-				fs.rmSync(entry, {recursive: true, force: true});
-				result.removed++;
-			}
+		const from = path.join(dir, entry.rel);
+		if (units.workspace.has(entry.hash) || isMemberEntry(entry.stem, units.members)) {
+			const to = path.join(stash, entry.rel);
+			fs.mkdirSync(path.dirname(to), {recursive: true});
+			fs.renameSync(from, to);
+			result.stashed++;
+		} else {
+			fs.rmSync(from, {recursive: true, force: true});
+			result.removed++;
 		}
 	}
 	return result;
@@ -276,20 +329,29 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 
 /** Moves stashed entries back. A rename keeps the mtimes, which is what cargo reads as fresh. */
 export function putBack(stash: string, dir: string): number {
-	let moved = 0;
 	if (!fs.existsSync(stash)) {
-		return moved;
+		return 0;
 	}
-	for (const sub of fs.readdirSync(stash)) {
-		fs.mkdirSync(path.join(dir, sub), {recursive: true});
-		for (const name of fs.readdirSync(path.join(stash, sub))) {
-			const dest = path.join(dir, sub, name);
-			if (fs.existsSync(dest)) {
-				throw new Error(`${dest} already exists, so the stash cannot go back`);
-			}
-			fs.renameSync(path.join(stash, sub, name), dest);
+	let moved = 0;
+	// A directory cargo filled again is merged into, because the stash of one entry can sit
+	// beside an entry cargo kept. Build/<name>/ still holds another unit's directory.
+	const move = (from: string, to: string): void => {
+		if (!fs.existsSync(to)) {
+			fs.mkdirSync(path.dirname(to), {recursive: true});
+			fs.renameSync(from, to);
 			moved++;
+			return;
 		}
+		if (!fs.statSync(from).isDirectory() || !fs.statSync(to).isDirectory()) {
+			throw new Error(`${to} already exists, so the stash cannot go back`);
+		}
+		for (const name of fs.readdirSync(from)) {
+			move(path.join(from, name), path.join(to, name));
+		}
+		fs.rmSync(from, {recursive: true, force: true});
+	};
+	for (const sub of fs.readdirSync(stash)) {
+		move(path.join(stash, sub), path.join(dir, sub));
 	}
 	fs.rmSync(stash, {recursive: true, force: true});
 	return moved;
