@@ -38,6 +38,18 @@ test('an entry hash is the 16-hex stem suffix, with or without an extension', ()
 	assert.strictEqual(entryHash('serde-1111'), null);
 });
 
+test('an entry answers to the hash cargo printed, whatever length that hash has', () => {
+	const longer = '0123456789abcdef0123456789abcdef';
+	assert.strictEqual(entryHash(`libserde-${longer}.rlib`), longer);
+	assert.strictEqual(entryHash(`serde-${longer}`), longer);
+	assert.strictEqual(entryHash('serde-0123456'), null, 'a token shorter than any cargo hash is not one');
+});
+
+test('a unit whose hash is longer than the old 16-hex form is still read', () => {
+	const line = JSON.stringify({reason: 'compiler-artifact', package_id: 'path+file:///w/app#0.1.0', fresh: true, filenames: [`/t/debug/deps/libapp-0123456789abcdef0123456789abcdef.rlib`]});
+	assert.deepStrictEqual([...parseUnits(line).workspace], ['0123456789abcdef0123456789abcdef']);
+});
+
 test('profile dirs are the parents of cached deps, build and .fingerprint paths', () => {
 	assert.deepStrictEqual(
 		profileDirs(['~/.cargo/registry/cache', 'target/debug/deps', 'target/debug/build/', 'target/x/release/.fingerprint']),
@@ -151,6 +163,26 @@ test('the key follows profile tables and ignores lint tables and comments', () =
 	assert.ok(keyInputs(root, {CARGO_PROFILE_DEV_DEBUG: '0'}).includes('CARGO_PROFILE_DEV_DEBUG=0'), 'the key inputs omit the profile environment');
 });
 
+// What cargo printed for the recorded calls. A replay that names no unit is only diagnosable
+// from its own output, so the failure below shows it instead of only the missing count.
+function replayOutput(calls: Parameters<typeof queryUnits>[0], cargo: string): string {
+	let printed = '';
+	const seen = new Set<string>();
+	for (const call of calls) {
+		const args = replayArgs(call.args);
+		if (args === null) {
+			continue;
+		}
+		const id = JSON.stringify([call.cwd, args, call.env]);
+		if (seen.has(id)) {
+			continue;
+		}
+		seen.add(id);
+		printed += childProcess.execFileSync(cargo, args, {cwd: call.cwd, env: call.env, encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit']});
+	}
+	return printed;
+}
+
 test('a build through the shim replays to its units, and after the put-back cargo builds nothing', () => {
 	const root = tmp('cargo');
 	workspace(root);
@@ -177,7 +209,10 @@ test('a build through the shim replays to its units, and after the put-back carg
 
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
-	assert.strictEqual(units.workspace.size > 0, true, 'the query named no workspace unit');
+	if (units.workspace.size === 0) {
+		const printed = replayOutput(calls, realCargo).trim().split('\n').slice(0, 20).join('\n');
+		assert.fail(`the query named no workspace unit, so nothing tells a workspace entry from a stale one; cargo printed:\n${printed}`);
+	}
 
 	const profile = path.join(target, 'debug');
 	const stash = path.join(root, 'stash');

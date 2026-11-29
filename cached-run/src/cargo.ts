@@ -5,7 +5,9 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HASH = /-([0-9a-f]{16})(?:\.[^/]*)?$/;
+// The token is cargo's to choose, so its length and alphabet are not pinned
+// here.
+const HASH = /-([0-9A-Za-z]{8,64})(?:\.[^/]*)?$/;
 const SUBDIRS = ['deps', 'build', '.fingerprint'];
 
 export function entryHash(name: string): string | null {
@@ -167,7 +169,7 @@ export function isMemberEntry(entry: string, members: string[]): boolean {
 	for (const name of members) {
 		const under = name.replace(/-/g, '_');
 		for (const stem of [`${name}-`, `${under}-`, `lib${under}-`]) {
-			if (entry.startsWith(stem) && /^[0-9a-f]{16}(\.[^/]*)?$/.test(entry.slice(stem.length))) {
+			if (entry.startsWith(stem) && /^[0-9A-Za-z]{8,64}(\.[^/]*)?$/.test(entry.slice(stem.length))) {
 				return true;
 			}
 		}
@@ -192,7 +194,7 @@ export function parseUnits(messages: string): Units {
 			units.compiled.push(String(msg.package_id));
 		}
 		for (const file of files) {
-			const match = /\/(?:deps|build)\/[^/]*-([0-9a-f]{16})/.exec(file);
+			const match = /\/(?:deps|build)\/[^/]*-([0-9A-Za-z]{8,64})/.exec(file);
 			if (match === null) {
 				continue;
 			}
