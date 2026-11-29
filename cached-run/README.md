@@ -17,7 +17,7 @@ The cache is buildhost's (`buildhost-cache-restore` and `buildhost-cache-save`),
 
 - Puts `set -euo pipefail` in front of your script. A failing command then stops it.
 - Adds `touch <sentinel>` at the end and saves the cache only when that file appears. A script that hits its own `exit 0` or an `exec` saves nothing.
-- Hashes the full script text, the sorted path list, `runner.os`, `runner.arch` and the `key` input into one digest. A reorder of the paths does not change it.
+- A reorder of the paths does not change it.
 
 ## Inputs
 
@@ -31,7 +31,7 @@ The cache is buildhost's (`buildhost-cache-restore` and `buildhost-cache-save`),
 | `skip-on-hit` | `true` | Skip the script on an exact hit. Set it false for a warm cache. |
 | `save-on` | `default-branch` | Which refs may write an entry: `default-branch` or `any`. |
 
-Outputs: `cache-key`, `cache-hit`, `cache-matched-key`, `skipped`, `cache-saved`, `save-allowed`.
+Outputs.
 
 ## The environment the script exports
 
@@ -107,7 +107,7 @@ An event that carries no repository leaves the default branch unknown. The actio
 
 ## Cargo dependencies
 
-Cargo mode needs no input. It turns on when `paths` names a profile dir's `deps`, `build` or `.fingerprint`, and the working directory is in a cargo workspace.
+Cargo mode needs no input.
 
 ```yaml
 - uses: wow-look-at-my/actions@cached-run#latest

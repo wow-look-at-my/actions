@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# generate-readme.sh holds first_wf.
+
 set -euo pipefail
 cd "$(dirname "$0")"
 

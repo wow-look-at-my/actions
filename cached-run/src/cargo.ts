@@ -5,7 +5,6 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// Cargo names every deps/, build/ and .fingerprint/ entry with the same 16-hex hash its JSON messages print.
 const HASH = /-([0-9a-f]{16})(?:\.[^/]*)?$/;
 const SUBDIRS = ['deps', 'build', '.fingerprint'];
 
@@ -66,7 +65,6 @@ const BUILDS: Record<string, string> = {build: 'build', b: 'build', run: 'build'
 
 /**
  * The same call as a no-op query: JSON messages, and nothing run. Null for a call that builds nothing.
- * `run` becomes `build`, `test` and `bench` get `--no-run`, and whatever follows `--` goes to the program, so it goes.
  */
 export function replayArgs(args: string[]): string[] | null {
 	const cut = args.indexOf('--');
@@ -89,7 +87,6 @@ export function isCargoProject(dir: string): boolean {
 	return childProcess.spawnSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], {cwd: dir, stdio: 'ignore'}).status === 0;
 }
 
-/** A profile dir is the parent of a cached `deps`, `build` or `.fingerprint` path. */
 export function profileDirs(paths: string[]): string[] {
 	const dirs = new Set<string>();
 	for (const p of paths) {
@@ -165,7 +162,7 @@ export interface Units {
 	members: string[];
 }
 
-/** Whether an entry belongs to a workspace member: `<name>-`, `<name_>-` or `lib<name_>-`, then only the hash. */
+/** Whether an entry belongs to a workspace member. */
 export function isMemberEntry(entry: string, members: string[]): boolean {
 	for (const name of members) {
 		const under = name.replace(/-/g, '_');
