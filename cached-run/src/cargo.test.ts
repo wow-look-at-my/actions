@@ -178,13 +178,44 @@ test('a build through the shim replays to its units, and after the put-back carg
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
 	if (units.workspace.size === 0) {
-		// A cargo whose messages changed is legible here: the replay's own output, and what the query made of it.
+		// A cargo whose messages changed is legible here: what it says, where it built, and what the query made of it.
+		const note = (what: string, get: () => string) => {
+			try {
+				return `${what}: ${get()}`;
+			} catch (e) {
+				return `${what}: threw ${String(e)}`;
+			}
+		};
+		const tree: string[] = [];
+		const walk = (dir: string, prefix: string) => {
+			let names: string[] = [];
+			try {
+				names = fs.readdirSync(dir).sort();
+			} catch {
+				return;
+			}
+			for (const name of names) {
+				if (tree.length >= 80) {
+					return;
+				}
+				tree.push(`${prefix}${name}`);
+				walk(path.join(dir, name), `${prefix}${name}/`);
+			}
+		};
+		walk(root, '');
 		const query = replayArgs(calls[0].args) ?? [];
-		const replayed = childProcess.execFileSync(realCargo, query, {cwd: calls[0].cwd, env: calls[0].env, encoding: 'utf8'});
-		const fingerprints = fs.readdirSync(path.join(target, 'debug', '.fingerprint')).sort().join(' ');
-		assert.fail(
-			`the query named no workspace unit (${units.registry.size} registry, members [${units.members.join(', ')}], fingerprints [${fingerprints}]):\n${replayed.slice(0, 3000)}`
-		);
+		const evidence = [
+			note('cargo version', () => childProcess.execFileSync(realCargo, ['--version'], {encoding: 'utf8'}).trim()),
+			note('real cargo', () => realCargo),
+			note('rustc host', () => childProcess.execFileSync('rustc', ['-vV'], {encoding: 'utf8'}).split('\n')[0]),
+			note('CARGO_TARGET_DIR the shim recorded', () => String(calls[0].env.CARGO_TARGET_DIR)),
+			note('CARGO_TARGET_DIR in the test process', () => String(process.env.CARGO_TARGET_DIR)),
+			note('entries in the temp dir', () => fs.readdirSync(os.tmpdir()).sort().slice(0, 60).join(' ')),
+			note('target directory cargo reports', () => String(JSON.parse(childProcess.execFileSync(realCargo, ['metadata', '--no-deps', '--format-version', '1'], {cwd: root, encoding: 'utf8'})).target_directory)),
+			note('files under the workspace', () => tree.join(' ')),
+			note('replay output', () => childProcess.execFileSync(realCargo, query, {cwd: calls[0].cwd, env: calls[0].env, encoding: 'utf8'}).slice(0, 3000))
+		];
+		assert.fail(`the query named no workspace unit (${units.registry.size} registry, members [${units.members.join(', ')}])\n${evidence.join('\n')}`);
 	}
 
 	const profile = path.join(target, 'debug');
