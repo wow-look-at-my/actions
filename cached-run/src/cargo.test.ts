@@ -114,6 +114,81 @@ test('a registry fingerprint written after the plan reads as compiled', () => {
 	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), ['registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0']);
 });
 
+// The unit layout: each unit has its own `build/<package>/<hash>` dir, and there is no deps or .fingerprint.
+function unitMessages(profile: string): string {
+	return [
+		{reason: 'compiler-artifact', package_id: 'path+file:///w/lib#stash-lib@0.1.0', fresh: true, filenames: [`${profile}/libstash_lib.rlib`, `${profile}/build/stash-lib/${H_APP}/out/libstash_lib-${H_APP}.rmeta`]},
+		{reason: 'compiler-artifact', package_id: 'registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0', fresh: true, filenames: [`${profile}/build/serde/${H_SERDE}/out/libserde-${H_SERDE}.rlib`]},
+		{reason: 'build-script-executed', package_id: 'registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0', out_dir: `${profile}/build/serde/${H_SERDE_BUILD}/out`},
+		{reason: 'build-finished', success: true}
+	]
+		.map((m) => JSON.stringify(m))
+		.join('\n');
+}
+
+test('a unit hash is read off a path in either layout', () => {
+	assert.strictEqual(fileHash(`/t/debug/deps/libserde-${H_SERDE}.rlib`), H_SERDE);
+	assert.strictEqual(fileHash(`/t/debug/build/serde-${H_SERDE_BUILD}/out`), H_SERDE_BUILD);
+	assert.strictEqual(fileHash(`/t/debug/build/serde/${H_SERDE}/out/libserde-${H_SERDE}.rlib`), H_SERDE);
+	assert.strictEqual(fileHash(`/t/debug/build/serde/${H_SERDE_BUILD}/out`), H_SERDE_BUILD);
+	assert.strictEqual(fileHash(`/t/debug/build/serde/${H_SERDE_BUILD}`), H_SERDE_BUILD);
+	assert.strictEqual(fileHash('/t/debug/stash-app'), null);
+	const units = parseUnits(unitMessages('/t/debug'));
+	assert.deepStrictEqual([...units.workspace], [H_APP]);
+	assert.deepStrictEqual([...units.registry].sort(), [H_SERDE, H_SERDE_BUILD]);
+});
+
+test('in the unit layout, sorting keeps live registry units, sets the workspace aside and drops the stale', () => {
+	const root = tmp('sort-units');
+	const profile = path.join(root, 'target/debug');
+	const stash = path.join(root, 'stash');
+	// The bin's messages name only its uplifted copy, so only its package dir marks this unit as workspace.
+	const workspace = [`build/stash-lib/${H_APP}/out/libstash_lib-${H_APP}.rmeta`, `build/stash-lib/${H_APP}/fingerprint/lib-stash_lib`, `build/stash-app/${H_OLD}/fingerprint/bin-stash-app`];
+	const registry = [`build/serde/${H_SERDE}/out/libserde-${H_SERDE}.rlib`, `build/serde/${H_SERDE}/fingerprint/lib-serde`, `build/serde/${H_SERDE_BUILD}/out/x`];
+	const stale = [`build/serde/${H_OLD}/out/libserde-${H_OLD}.rlib`, `build/gone/${H_OLD}/fingerprint/lib-gone`];
+	const unhashed = ['.cargo-lock', 'build/serde/notes'];
+	for (const rel of [...workspace, ...registry, ...stale, ...unhashed]) {
+		touch(path.join(profile, rel));
+	}
+	const before = fs.statSync(path.join(profile, workspace[0])).mtimeMs;
+
+	const units = parseUnits(unitMessages(profile));
+	units.members = ['stash-app', 'stash-lib', 'stash_lib'];
+	assert.deepStrictEqual(sortOut(profile, units, stash), {stashed: 2, removed: 2});
+	for (const rel of workspace) {
+		assert.ok(!fs.existsSync(path.join(profile, rel)), `${rel} stayed in the cached dir, so the entry carries a workspace artifact`);
+	}
+	for (const rel of [...registry, ...unhashed]) {
+		assert.ok(fs.existsSync(path.join(profile, rel)), `${rel} was taken, so the entry loses a registry artifact it exists to hold`);
+	}
+	for (const rel of stale) {
+		assert.ok(!fs.existsSync(path.join(profile, rel)), `${rel} survived, so a fallback restore grows the entry with every dependency change`);
+	}
+	for (const pkg of ['build/gone', 'build/stash-app', 'build/stash-lib']) {
+		assert.ok(!fs.existsSync(path.join(profile, pkg)), `${pkg} stayed as an empty dir in the entry`);
+	}
+
+	assert.strictEqual(putBack(stash, profile), 2);
+	for (const rel of workspace) {
+		assert.ok(fs.existsSync(path.join(profile, rel)), `${rel} did not come back, so the next step compiles the workspace again`);
+	}
+	assert.strictEqual(fs.statSync(path.join(profile, workspace[0])).mtimeMs, before, 'a put-back entry has a new mtime, so cargo rebuilds it');
+	assert.ok(!fs.existsSync(stash), 'the stash was left behind');
+});
+
+test('in the unit layout, a registry fingerprint written after the plan reads as compiled', () => {
+	const profile = path.join(tmp('since-units'), 'target/debug');
+	const fingerprint = path.join(profile, `build/serde/${H_SERDE}/fingerprint/lib-serde`);
+	touch(fingerprint);
+	touch(path.join(profile, `build/serde/${H_SERDE}/out/libserde-${H_SERDE}.rlib`));
+	const units = parseUnits(unitMessages(profile));
+	const old = new Date(Date.now() - 60_000);
+	fs.utimesSync(fingerprint, old, old);
+	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), []);
+	touch(fingerprint);
+	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), ['registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0']);
+});
+
 test('profile tables drop blank and comment-only lines and stop at the next table', () => {
 	const manifest = '[workspace]\nmembers = []\n\n[profile.release]\n# why\nlto = true\n\n[workspace.lints.clippy]\nunwrap_used = "deny"\n';
 	assert.deepStrictEqual(profileTables(manifest), ['[profile.release]', 'lto = true']);
