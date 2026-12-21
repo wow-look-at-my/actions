@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {test} from 'node:test';
-import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut} from './cargo';
+import {compiledSince, digestOf, entryHash, fileHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut, unitEntries} from './cargo';
 
 const H_APP = 'aaaaaaaaaaaaaaaa';
 const H_SERDE = '1111111111111111';
