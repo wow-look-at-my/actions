@@ -177,7 +177,15 @@ test('a build through the shim replays to its units, and after the put-back carg
 
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
-	assert.strictEqual(units.workspace.size > 0, true, 'the query named no workspace unit');
+	if (units.workspace.size === 0) {
+		// A cargo whose messages changed is legible here: the replay's own output, and what the query made of it.
+		const query = replayArgs(calls[0].args) ?? [];
+		const replayed = childProcess.execFileSync(realCargo, query, {cwd: calls[0].cwd, env: calls[0].env, encoding: 'utf8'});
+		const fingerprints = fs.readdirSync(path.join(target, 'debug', '.fingerprint')).sort().join(' ');
+		assert.fail(
+			`the query named no workspace unit (${units.registry.size} registry, members [${units.members.join(', ')}], fingerprints [${fingerprints}]):\n${replayed.slice(0, 3000)}`
+		);
+	}
 
 	const profile = path.join(target, 'debug');
 	const stash = path.join(root, 'stash');
