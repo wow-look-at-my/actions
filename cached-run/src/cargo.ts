@@ -5,8 +5,12 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
+<<<<<<< HEAD
 const HASH = /-([0-9a-f]{16})(?:\.[^/]*)?$/;
 const UNIT_DIR = /^[0-9a-f]{16}$/;
+=======
+const HASH = /(?:^|-)([0-9a-f]{16})(?:\.[^/]*)?$/;
+>>>>>>> c63e38fae234f995b67531a642810859bb6f1fbc
 const SUBDIRS = ['deps', 'build', '.fingerprint'];
 // The flat layout names a file `<stem>-<hash>` in deps or build. The unit layout puts each unit in `build/<package>/<hash>`.
 const UNIT_FILE = /\/(?:deps|build)\/[^/]*-([0-9a-f]{16})|\/build\/[^/]+\/([0-9a-f]{16})(?:\/|$)/;
@@ -68,6 +72,59 @@ function fingerprintOf(entry: Entry): string | null {
 		return path.join(entry.rel, 'fingerprint');
 	}
 	return entry.rel.startsWith(`.fingerprint${path.sep}`) ? entry.rel : null;
+}
+
+/**
+ * The unit hash an artifact path carries. The flat layout names it in the file: `deps/<name>-<hash>`,
+ * `build/<package>-<hash>`. The per-unit layout puts each unit in `build/<package>/<hash>/`.
+ */
+export function artifactHash(file: string): string | null {
+	for (const pattern of [/\/(?:deps|build)\/[^/]*-([0-9a-f]{16})(?:\.|\/|$)/, /\/(?:deps|build)\/[^/]+\/([0-9a-f]{16})(?:\/|$)/]) {
+		const match = pattern.exec(file);
+		if (match !== null) {
+			return match[1];
+		}
+	}
+	return null;
+}
+
+/** One entry under a profile dir that carries a unit's hash: where it sits, the hash, and the package it belongs to. */
+export interface UnitEntry {
+	/** Path relative to the profile dir. */
+	rel: string;
+	hash: string;
+	/** The entry's own name in the flat layout, the package dir's name in the per-unit one. */
+	owner: string;
+}
+
+/** The hashed entries of a profile dir, in either layout cargo has written: flat `deps`/`build`/`.fingerprint`, or `build/<package>/<hash>/`. */
+export function unitEntries(dir: string): UnitEntry[] {
+	const entries: UnitEntry[] = [];
+	for (const sub of SUBDIRS) {
+		const from = path.join(dir, sub);
+		if (!fs.existsSync(from)) {
+			continue;
+		}
+		for (const name of fs.readdirSync(from)) {
+			const rel = path.join(sub, name);
+			const hash = entryHash(name);
+			if (hash !== null) {
+				entries.push({rel, hash, owner: name});
+				continue;
+			}
+			const nested = path.join(from, name);
+			if (!fs.existsSync(nested) || !fs.statSync(nested).isDirectory()) {
+				continue;
+			}
+			for (const inner of fs.readdirSync(nested)) {
+				const innerHash = entryHash(inner);
+				if (innerHash !== null) {
+					entries.push({rel: path.join(rel, inner), hash: innerHash, owner: name});
+				}
+			}
+		}
+	}
+	return entries;
 }
 
 /**
@@ -223,6 +280,9 @@ export interface Units {
 export function isMemberEntry(entry: string, members: string[]): boolean {
 	for (const name of members) {
 		const under = name.replace(/-/g, '_');
+		if (entry === name) {
+			return true;
+		}
 		for (const stem of [`${name}-`, `${under}-`, `lib${under}-`]) {
 			if (entry.startsWith(stem) && /^[0-9a-f]{16}(\.[^/]*)?$/.test(entry.slice(stem.length))) {
 				return true;
@@ -250,7 +310,11 @@ export function parseUnits(messages: string): Units {
 			units.compiled.push(String(msg.package_id));
 		}
 		for (const file of files) {
+<<<<<<< HEAD
 			const hash = fileHash(file);
+=======
+			const hash = artifactHash(file);
+>>>>>>> c63e38fae234f995b67531a642810859bb6f1fbc
 			if (hash === null) {
 				continue;
 			}
@@ -306,14 +370,21 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 	if (units.workspace.size + units.registry.size === 0) {
 		throw new Error('cargo reported no unit, so every entry would read as stale');
 	}
+<<<<<<< HEAD
 	const pkgs = new Set<string>();
+=======
+>>>>>>> c63e38fae234f995b67531a642810859bb6f1fbc
 	for (const entry of unitEntries(dir)) {
 		if (units.registry.has(entry.hash)) {
 			continue;
 		}
 		const from = path.join(dir, entry.rel);
+<<<<<<< HEAD
 		const member = entry.pkg === null ? isMemberEntry(path.basename(entry.rel), units.members) : units.members.includes(entry.pkg);
 		if (units.workspace.has(entry.hash) || member) {
+=======
+		if (units.workspace.has(entry.hash) || isMemberEntry(entry.owner, units.members)) {
+>>>>>>> c63e38fae234f995b67531a642810859bb6f1fbc
 			const to = path.join(stash, entry.rel);
 			fs.mkdirSync(path.dirname(to), {recursive: true});
 			fs.renameSync(from, to);
@@ -321,6 +392,7 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 		} else {
 			fs.rmSync(from, {recursive: true, force: true});
 			result.removed++;
+<<<<<<< HEAD
 		}
 		if (entry.pkg !== null) {
 			pkgs.add(path.join(dir, 'build', entry.pkg));
@@ -330,12 +402,14 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 	for (const pkg of pkgs) {
 		if (fs.readdirSync(pkg).length === 0) {
 			fs.rmdirSync(pkg);
+=======
+>>>>>>> c63e38fae234f995b67531a642810859bb6f1fbc
 		}
 	}
 	return result;
 }
 
-/** Moves stashed entries back. A rename keeps the mtimes, which is what cargo reads as fresh. */
+/** Moves stashed entries back, keeping each one's place and mtimes, which is what cargo reads as fresh. */
 export function putBack(stash: string, dir: string): number {
 	let moved = 0;
 	if (!fs.existsSync(stash)) {
@@ -359,6 +433,7 @@ export function compiledSince(dirs: string[], units: Units, sinceMs: number): st
 	const compiled = new Set<string>();
 	for (const dir of dirs) {
 		for (const entry of unitEntries(dir)) {
+<<<<<<< HEAD
 			const fingerprint = fingerprintOf(entry);
 			if (fingerprint === null || !units.registry.has(entry.hash)) {
 				continue;
@@ -368,6 +443,17 @@ export function compiledSince(dirs: string[], units: Units, sinceMs: number): st
 				continue;
 			}
 			const newer = fs.readdirSync(unitDir).some((file) => fs.statSync(path.join(unitDir, file)).mtimeMs > sinceMs);
+=======
+			if (!units.registry.has(entry.hash)) {
+				continue;
+			}
+			const unitDir = path.join(dir, entry.rel);
+			const fingerprints = entry.rel.startsWith(`.fingerprint${path.sep}`) ? unitDir : path.join(unitDir, 'fingerprint');
+			if (!fs.existsSync(fingerprints) || !fs.statSync(fingerprints).isDirectory()) {
+				continue;
+			}
+			const newer = fs.readdirSync(fingerprints).some((file) => fs.statSync(path.join(fingerprints, file)).mtimeMs > sinceMs);
+>>>>>>> c63e38fae234f995b67531a642810859bb6f1fbc
 			if (newer) {
 				compiled.add(units.names.get(entry.hash) ?? entry.rel);
 			}
