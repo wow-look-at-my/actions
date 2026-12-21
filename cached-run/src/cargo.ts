@@ -6,11 +6,68 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const HASH = /-([0-9a-f]{16})(?:\.[^/]*)?$/;
+const UNIT_DIR = /^[0-9a-f]{16}$/;
 const SUBDIRS = ['deps', 'build', '.fingerprint'];
+// The flat layout names a file `<stem>-<hash>` in deps or build. The unit layout puts each unit in `build/<package>/<hash>`.
+const UNIT_FILE = /\/(?:deps|build)\/[^/]*-([0-9a-f]{16})|\/build\/[^/]+\/([0-9a-f]{16})(?:\/|$)/;
 
 export function entryHash(name: string): string | null {
 	const match = HASH.exec(name);
 	return match === null ? null : match[1];
+}
+
+/** The unit hash in a path cargo's messages print, in either layout. */
+export function fileHash(file: string): string | null {
+	const match = UNIT_FILE.exec(file);
+	return match === null ? null : (match[1] ?? match[2]);
+}
+
+/** One unit's entry in a profile dir. */
+export interface Entry {
+	/** The path below the profile dir. */
+	rel: string;
+	hash: string;
+	/** The package dir of the unit layout, or null for a flat entry. */
+	pkg: string | null;
+}
+
+/**
+ * The unit entries of a profile dir, read off the disk. A flat entry carries its hash in its name.
+ * A `build/<package>` dir with no hash holds one dir per unit, named by the hash.
+ */
+export function unitEntries(dir: string): Entry[] {
+	const out: Entry[] = [];
+	for (const sub of SUBDIRS) {
+		const from = path.join(dir, sub);
+		if (!fs.existsSync(from)) {
+			continue;
+		}
+		for (const name of fs.readdirSync(from).sort()) {
+			const hash = entryHash(name);
+			if (hash !== null) {
+				out.push({rel: path.join(sub, name), hash, pkg: null});
+				continue;
+			}
+			const pkgDir = path.join(from, name);
+			if (sub !== 'build' || !fs.statSync(pkgDir).isDirectory()) {
+				continue;
+			}
+			for (const unit of fs.readdirSync(pkgDir).sort()) {
+				if (UNIT_DIR.test(unit)) {
+					out.push({rel: path.join(sub, name, unit), hash: unit, pkg: name});
+				}
+			}
+		}
+	}
+	return out;
+}
+
+/** The fingerprint dir of an entry, or null for a flat entry that is not one. */
+function fingerprintOf(entry: Entry): string | null {
+	if (entry.pkg !== null) {
+		return path.join(entry.rel, 'fingerprint');
+	}
+	return entry.rel.startsWith(`.fingerprint${path.sep}`) ? entry.rel : null;
 }
 
 /**
@@ -187,18 +244,19 @@ export function parseUnits(messages: string): Units {
 			continue;
 		}
 		const files: string[] = [...(msg.filenames ?? []), ...(msg.out_dir ? [msg.out_dir] : []), ...(msg.executable ? [msg.executable] : [])];
-		const isWorkspace = !/^(?:registry|git)\+/.test(String(msg.package_id));
+		// A path package is built from this checkout. Every other source, an alternative registry's `sparse+` included, is restorable.
+		const isWorkspace = String(msg.package_id).startsWith('path+');
 		if (msg.reason === 'compiler-artifact' && msg.fresh === false) {
 			units.compiled.push(String(msg.package_id));
 		}
 		for (const file of files) {
-			const match = /\/(?:deps|build)\/[^/]*-([0-9a-f]{16})/.exec(file);
-			if (match === null) {
+			const hash = fileHash(file);
+			if (hash === null) {
 				continue;
 			}
-			(isWorkspace ? units.workspace : units.registry).add(match[1]);
+			(isWorkspace ? units.workspace : units.registry).add(hash);
 			if (!isWorkspace) {
-				units.names.set(match[1], String(msg.package_id));
+				units.names.set(hash, String(msg.package_id));
 			}
 		}
 	}
@@ -248,25 +306,30 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 	if (units.workspace.size + units.registry.size === 0) {
 		throw new Error('cargo reported no unit, so every entry would read as stale');
 	}
-	for (const sub of SUBDIRS) {
-		const from = path.join(dir, sub);
-		if (!fs.existsSync(from)) {
+	const pkgs = new Set<string>();
+	for (const entry of unitEntries(dir)) {
+		if (units.registry.has(entry.hash)) {
 			continue;
 		}
-		for (const name of fs.readdirSync(from)) {
-			const hash = entryHash(name);
-			if (hash === null || units.registry.has(hash)) {
-				continue;
-			}
-			const entry = path.join(from, name);
-			if (units.workspace.has(hash) || isMemberEntry(name, units.members)) {
-				fs.mkdirSync(path.join(stash, sub), {recursive: true});
-				fs.renameSync(entry, path.join(stash, sub, name));
-				result.stashed++;
-			} else {
-				fs.rmSync(entry, {recursive: true, force: true});
-				result.removed++;
-			}
+		const from = path.join(dir, entry.rel);
+		const member = entry.pkg === null ? isMemberEntry(path.basename(entry.rel), units.members) : units.members.includes(entry.pkg);
+		if (units.workspace.has(entry.hash) || member) {
+			const to = path.join(stash, entry.rel);
+			fs.mkdirSync(path.dirname(to), {recursive: true});
+			fs.renameSync(from, to);
+			result.stashed++;
+		} else {
+			fs.rmSync(from, {recursive: true, force: true});
+			result.removed++;
+		}
+		if (entry.pkg !== null) {
+			pkgs.add(path.join(dir, 'build', entry.pkg));
+		}
+	}
+	// A package dir with no unit left would ride the entry as an empty dir.
+	for (const pkg of pkgs) {
+		if (fs.readdirSync(pkg).length === 0) {
+			fs.rmdirSync(pkg);
 		}
 	}
 	return result;
@@ -278,16 +341,14 @@ export function putBack(stash: string, dir: string): number {
 	if (!fs.existsSync(stash)) {
 		return moved;
 	}
-	for (const sub of fs.readdirSync(stash)) {
-		fs.mkdirSync(path.join(dir, sub), {recursive: true});
-		for (const name of fs.readdirSync(path.join(stash, sub))) {
-			const dest = path.join(dir, sub, name);
-			if (fs.existsSync(dest)) {
-				throw new Error(`${dest} already exists, so the stash cannot go back`);
-			}
-			fs.renameSync(path.join(stash, sub, name), dest);
-			moved++;
+	for (const entry of unitEntries(stash)) {
+		const dest = path.join(dir, entry.rel);
+		if (fs.existsSync(dest)) {
+			throw new Error(`${dest} already exists, so the stash cannot go back`);
 		}
+		fs.mkdirSync(path.dirname(dest), {recursive: true});
+		fs.renameSync(path.join(stash, entry.rel), dest);
+		moved++;
 	}
 	fs.rmSync(stash, {recursive: true, force: true});
 	return moved;
@@ -297,19 +358,18 @@ export function putBack(stash: string, dir: string): number {
 export function compiledSince(dirs: string[], units: Units, sinceMs: number): string[] {
 	const compiled = new Set<string>();
 	for (const dir of dirs) {
-		const fingerprints = path.join(dir, '.fingerprint');
-		if (!fs.existsSync(fingerprints)) {
-			continue;
-		}
-		for (const name of fs.readdirSync(fingerprints)) {
-			const hash = entryHash(name);
-			if (hash === null || !units.registry.has(hash)) {
+		for (const entry of unitEntries(dir)) {
+			const fingerprint = fingerprintOf(entry);
+			if (fingerprint === null || !units.registry.has(entry.hash)) {
 				continue;
 			}
-			const unitDir = path.join(fingerprints, name);
+			const unitDir = path.join(dir, fingerprint);
+			if (!fs.existsSync(unitDir)) {
+				continue;
+			}
 			const newer = fs.readdirSync(unitDir).some((file) => fs.statSync(path.join(unitDir, file)).mtimeMs > sinceMs);
 			if (newer) {
-				compiled.add(units.names.get(hash) ?? name);
+				compiled.add(units.names.get(entry.hash) ?? entry.rel);
 			}
 		}
 	}

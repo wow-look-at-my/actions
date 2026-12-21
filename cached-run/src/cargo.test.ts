@@ -50,6 +50,8 @@ test('units split into workspace and registry by package source', () => {
 	assert.deepStrictEqual([...units.workspace], [H_APP]);
 	assert.deepStrictEqual([...units.registry].sort(), [H_SERDE, H_SERDE_BUILD]);
 	assert.deepStrictEqual(units.compiled, []);
+	const sparse = JSON.stringify({reason: 'compiler-artifact', package_id: 'sparse+https://r.example/index/#tool@1.0.0', fresh: true, filenames: [`/t/deps/libtool-${H_OLD}.rlib`]});
+	assert.deepStrictEqual([...parseUnits(sparse).registry], [H_OLD], 'an alternative registry read as workspace, so its units never reach the cache');
 });
 
 test('a compiled unit in the messages is reported', () => {
@@ -177,48 +179,11 @@ test('a build through the shim replays to its units, and after the put-back carg
 
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
-	if (units.workspace.size === 0) {
-		// A cargo whose messages changed is legible here: what it says, where it built, and what the query made of it.
-		const note = (what: string, get: () => string) => {
-			try {
-				return `${what}: ${get()}`;
-			} catch (e) {
-				return `${what}: threw ${String(e)}`;
-			}
-		};
-		const tree: string[] = [];
-		const walk = (dir: string, prefix: string) => {
-			let names: string[] = [];
-			try {
-				names = fs.readdirSync(dir).sort();
-			} catch {
-				return;
-			}
-			for (const name of names) {
-				if (tree.length >= 80) {
-					return;
-				}
-				tree.push(`${prefix}${name}`);
-				walk(path.join(dir, name), `${prefix}${name}/`);
-			}
-		};
-		walk(root, '');
-		const query = replayArgs(calls[0].args) ?? [];
-		const evidence = [
-			note('cargo version', () => childProcess.execFileSync(realCargo, ['--version'], {encoding: 'utf8'}).trim()),
-			note('real cargo', () => realCargo),
-			note('rustc host', () => childProcess.execFileSync('rustc', ['-vV'], {encoding: 'utf8'}).split('\n')[0]),
-			note('CARGO_TARGET_DIR the shim recorded', () => String(calls[0].env.CARGO_TARGET_DIR)),
-			note('CARGO_TARGET_DIR in the test process', () => String(process.env.CARGO_TARGET_DIR)),
-			note('entries in the temp dir', () => fs.readdirSync(os.tmpdir()).sort().slice(0, 60).join(' ')),
-			note('target directory cargo reports', () => String(JSON.parse(childProcess.execFileSync(realCargo, ['metadata', '--no-deps', '--format-version', '1'], {cwd: root, encoding: 'utf8'})).target_directory)),
-			note('files under the workspace', () => tree.join(' ')),
-			note('replay output', () => childProcess.execFileSync(realCargo, query, {cwd: calls[0].cwd, env: calls[0].env, encoding: 'utf8'}).slice(0, 3000))
-		];
-		assert.fail(`the query named no workspace unit (${units.registry.size} registry, members [${units.members.join(', ')}])\n${evidence.join('\n')}`);
-	}
-
 	const profile = path.join(target, 'debug');
+	const entries = unitEntries(profile).map((e) => e.rel);
+	const cargoVersion = childProcess.execFileSync(realCargo, ['--version'], {encoding: 'utf8'}).trim();
+	assert.ok(units.workspace.size > 0, `the query named no workspace unit (${cargoVersion}); the profile dir holds [${entries.join(' ')}]`);
+
 	const stash = path.join(root, 'stash');
 	assert.ok(sortOut(profile, units, stash).stashed > 0);
 	putBack(stash, profile);
