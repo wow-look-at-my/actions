@@ -243,7 +243,8 @@ export function parseUnits(messages: string): Units {
 			continue;
 		}
 		const files: string[] = [...(msg.filenames ?? []), ...(msg.out_dir ? [msg.out_dir] : []), ...(msg.executable ? [msg.executable] : [])];
-		const isWorkspace = !/^(?:registry|git)\+/.test(String(msg.package_id));
+		// Only a path package is built from this checkout. Every other source, a `sparse+` registry included, is restorable.
+		const isWorkspace = String(msg.package_id).startsWith('path+');
 		if (msg.reason === 'compiler-artifact' && msg.fresh === false) {
 			units.compiled.push(String(msg.package_id));
 		}
@@ -317,6 +318,11 @@ export function sortOut(dir: string, units: Units, stash: string): SortResult {
 		} else {
 			fs.rmSync(from, {recursive: true, force: true});
 			result.removed++;
+		}
+		// A per-unit package dir with no unit left would ride the entry as an empty dir.
+		const parent = path.dirname(from);
+		if (entry.rel.split(path.sep).length > 2 && fs.readdirSync(parent).length === 0) {
+			fs.rmdirSync(parent);
 		}
 	}
 	return result;

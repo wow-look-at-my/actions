@@ -50,6 +50,8 @@ test('units split into workspace and registry by package source', () => {
 	assert.deepStrictEqual([...units.workspace], [H_APP]);
 	assert.deepStrictEqual([...units.registry].sort(), [H_SERDE, H_SERDE_BUILD]);
 	assert.deepStrictEqual(units.compiled, []);
+	const sparse = JSON.stringify({reason: 'compiler-artifact', package_id: 'sparse+https://r.example/index/#tool@1.0.0', fresh: true, filenames: [`/t/deps/libtool-${H_OLD}.rlib`]});
+	assert.deepStrictEqual([...parseUnits(sparse).registry], [H_OLD], 'an alternative registry read as workspace, so its units never reach the cache');
 });
 
 test('a compiled unit in the messages is reported', () => {
@@ -111,10 +113,12 @@ test('a per-unit profile dir names its units, sorts them and puts them back', ()
 		`build/serde/${serde}/out/libserde-${serde}.rlib`,
 		`build/serde/${serde}/fingerprint/lib-serde`,
 		`build/old-crate/${stale}/out/old`,
+		'build/serde/notes',
 		'stash-app'
 	]) {
 		touch(at(rel));
 	}
+	const before = fs.statSync(at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)).mtimeMs;
 
 	const messages = [
 		{reason: 'compiler-artifact', package_id: 'path+file:///w/lib#stash-lib@0.1.0', fresh: true, filenames: [at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)]},
@@ -138,9 +142,15 @@ test('a per-unit profile dir names its units, sorts them and puts them back', ()
 	assert.ok(fs.existsSync(at(`build/serde/${serde}/out/libserde-${serde}.rlib`)), 'a registry unit was taken');
 	assert.ok(!fs.existsSync(at(`build/stash-lib/${lib}`)), 'a workspace unit stayed in the cached dir');
 	assert.ok(!fs.existsSync(at(`build/old-crate/${stale}`)), 'a stale unit survived');
+	assert.ok(fs.existsSync(at('build/serde/notes')), 'a file that is no unit was taken');
+	for (const pkg of ['build/old-crate', 'build/stash-app', 'build/stash-lib']) {
+		assert.ok(!fs.existsSync(at(pkg)), `${pkg} stayed in the entry as an empty dir`);
+	}
 
 	assert.strictEqual(putBack(stash, profile), 2);
 	assert.ok(fs.existsSync(at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)), 'a workspace unit did not come back');
+	assert.ok(fs.existsSync(at(`build/stash-app/${app}/fingerprint/bin-stash-app`)), 'the bin unit did not come back');
+	assert.strictEqual(fs.statSync(at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)).mtimeMs, before, 'a put-back unit has a new mtime, so cargo rebuilds it');
 	assert.ok(!fs.existsSync(stash), 'the stash was left behind');
 
 	const old = new Date(Date.now() - 60_000);
@@ -233,7 +243,9 @@ test('a build through the shim replays to its units, and after the put-back carg
 
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
-	assert.strictEqual(units.workspace.size > 0, true, 'the query named no workspace unit');
+	const cargoVersion = childProcess.execFileSync(realCargo, ['--version'], {encoding: 'utf8'}).trim();
+	const found = unitEntries(path.join(target, 'debug')).map((e) => e.rel);
+	assert.ok(units.workspace.size > 0, `the query named no workspace unit (${cargoVersion}); the profile dir holds [${found.join(' ')}]`);
 
 	const profile = path.join(target, 'debug');
 	const stash = path.join(root, 'stash');
