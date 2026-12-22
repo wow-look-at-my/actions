@@ -106,12 +106,14 @@ tests:
 			fakecurl: |
 				#!/usr/bin/env bash
 				seen=$(cat "$FAKE_CURL_COUNT" 2>/dev/null || echo 0)
-				echo $((seen + 1)) > "$FAKE_CURL_COUNT"
-				if [ "$seen" -eq 0 ]; then
-					printf 'error code: 1001\n409\n'
-				else
-					printf '{"KEY":"value"}\n200\n'
-				fi
+				case "$*" in
+				*/token*)
+					echo $((seen + 1)) > "$FAKE_CURL_COUNT"
+					printf '{"value":"tok-%s"}\n200\n' "$((seen + 1))"
+					;;
+				*"Bearer tok-1 "*) printf 'error code: 1001\n409\n' ;;
+				*) printf '{"KEY":"value"}\n200\n' ;;
+				esac
 			run.sh: |
 				set -uo pipefail
 				work="$(mktemp -d)"
@@ -120,7 +122,8 @@ tests:
 				chmod +x "$work/fakebin/curl"
 				export PATH="$work/fakebin:$PATH"
 				export FAKE_CURL_COUNT="$work/count"
-				export SECRET_SERVER_URL='https://secrets.example.invalid' OIDC_TOKEN='tok'
+				export SECRET_SERVER_URL='https://secrets.example.invalid' AUDIENCE='https://secrets.example.invalid'
+				export ACTIONS_ID_TOKEN_REQUEST_URL='https://example.invalid/token?x=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN='request-token'
 				echo "SECRETS=$(bash "$SCRIPT" 2>"$work/err")"
 				grep -q 'error code: 1001' "$work/err" && echo "REPORTED=yes" || echo "REPORTED=no"
 	  cmd: env SCRIPT="$PWD/secret-server/fetch-secrets.sh" bash {inputs.run.sh}
@@ -129,6 +132,47 @@ tests:
 			- 'SECRETS={"KEY":"value"}'
 			- "REPORTED=yes"
 
+	# An OIDC token lives for minutes. The server refuses the one from before a long outage.
+	- desc: each attempt sends a fresh OIDC token, so a long outage ends in the secrets
+	  exit: 0
+	  inputs:
+		files:
+			fakecurl: |
+				#!/usr/bin/env bash
+				case "$*" in
+				*/token*)
+					minted=$(($(cat "$STATE/minted" 2>/dev/null || echo 0) + 1))
+					echo "$minted" > "$STATE/minted"
+					printf '{"value":"tok-%s"}\n200\n' "$minted"
+					;;
+				*)
+					if [ ! -e "$STATE/recovered" ]; then
+						touch "$STATE/recovered"
+						printf 'error code: 1033\n530\n'
+					elif [[ "$*" == *"Bearer tok-1 "* ]]; then
+						printf '{"error":"invalid token"}\n401\n'
+					else
+						printf '{"KEY":"value"}\n200\n'
+					fi
+					;;
+				esac
+			run.sh: |
+				set -uo pipefail
+				STATE="$(mktemp -d)"
+				export STATE
+				mkdir -p "$STATE/fakebin"
+				cp {inputs.fakecurl} "$STATE/fakebin/curl"
+				chmod +x "$STATE/fakebin/curl"
+				export PATH="$STATE/fakebin:$PATH"
+				export SECRET_SERVER_URL='https://secrets.example.invalid' AUDIENCE='https://secrets.example.invalid'
+				export ACTIONS_ID_TOKEN_REQUEST_URL='https://example.invalid/token?x=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN='request-token'
+				export OIDC_TOKEN='tok-1'
+				echo "SECRETS=$(bash "$SCRIPT")"
+	  cmd: env SCRIPT="$PWD/secret-server/fetch-secrets.sh" bash {inputs.run.sh}
+	  outputs:
+		stdout:
+			- 'SECRETS={"KEY":"value"}'
+
 	# A refusal is the server's verdict on this caller. Asking again changes nothing.
 	- desc: a refusal from the secret server fails at once
 	  exit: 1
@@ -136,7 +180,10 @@ tests:
 		files:
 			fakecurl: |
 				#!/usr/bin/env bash
-				printf '{"error":"not entitled"}\n403\n'
+				case "$*" in
+				*/token*) printf '{"value":"tok"}\n200\n' ;;
+				*) printf '{"error":"not entitled"}\n403\n' ;;
+				esac
 			run.sh: |
 				set -uo pipefail
 				work="$(mktemp -d)"
@@ -144,7 +191,8 @@ tests:
 				cp {inputs.fakecurl} "$work/fakebin/curl"
 				chmod +x "$work/fakebin/curl"
 				export PATH="$work/fakebin:$PATH"
-				export SECRET_SERVER_URL='https://secrets.example.invalid' OIDC_TOKEN='tok'
+				export SECRET_SERVER_URL='https://secrets.example.invalid' AUDIENCE='https://secrets.example.invalid'
+				export ACTIONS_ID_TOKEN_REQUEST_URL='https://example.invalid/token?x=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN='request-token'
 				bash "$SCRIPT"
 	  cmd: env SCRIPT="$PWD/secret-server/fetch-secrets.sh" bash {inputs.run.sh}
 	  outputs:
