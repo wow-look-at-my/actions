@@ -17,4 +17,8 @@ judge_token() {
 	printf '%s\n' "${token}"
 }
 
-retry_get "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUDIENCE}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" judge_token
+request_token() {
+	printf '%s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
+}
+
+retry_get "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUDIENCE}" request_token judge_token
