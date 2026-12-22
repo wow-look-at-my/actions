@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {test} from 'node:test';
-import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut} from './cargo';
+import {compiledSince, digestOf, entryHash, isCargoProject, keyInputs, parseUnits, profileDirs, profileTables, putBack, queryUnits, readInvocations, replayArgs, shimScript, sortOut, unitEntries} from './cargo';
 
 const H_APP = 'aaaaaaaaaaaaaaaa';
 const H_SERDE = '1111111111111111';
@@ -50,6 +50,8 @@ test('units split into workspace and registry by package source', () => {
 	assert.deepStrictEqual([...units.workspace], [H_APP]);
 	assert.deepStrictEqual([...units.registry].sort(), [H_SERDE, H_SERDE_BUILD]);
 	assert.deepStrictEqual(units.compiled, []);
+	const sparse = JSON.stringify({reason: 'compiler-artifact', package_id: 'sparse+https://r.example/index/#tool@1.0.0', fresh: true, filenames: [`/t/deps/libtool-${H_OLD}.rlib`]});
+	assert.deepStrictEqual([...parseUnits(sparse).registry], [H_OLD], 'an alternative registry read as workspace, so its units never reach the cache');
 });
 
 test('a compiled unit in the messages is reported', () => {
@@ -92,6 +94,70 @@ test('sorting keeps live registry entries, sets the workspace aside and drops th
 	assert.strictEqual(fs.statSync(path.join(profile, workspace[0])).mtimeMs, before, 'a put-back entry has a new mtime, so cargo rebuilds it');
 	assert.ok(!fs.existsSync(stash), 'the stash was left behind');
 	assert.strictEqual(putBack(stash, profile), 0, 'a missing stash is nothing to put back');
+});
+
+test('a per-unit profile dir names its units, sorts them and puts them back', () => {
+	const root = tmp('units');
+	const profile = path.join(root, 'target/debug');
+	const stash = path.join(root, 'stash');
+	const lib = 'a84dbf83ede74f43';
+	const app = '8ef146b12386a646';
+	const serde = H_SERDE;
+	const stale = H_OLD;
+	const at = (rel: string) => path.join(profile, rel);
+	for (const rel of [
+		`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`,
+		`build/stash-lib/${lib}/fingerprint/lib-stash_lib`,
+		`build/stash-app/${app}/out/stash_app`,
+		`build/stash-app/${app}/fingerprint/bin-stash-app`,
+		`build/serde/${serde}/out/libserde-${serde}.rlib`,
+		`build/serde/${serde}/fingerprint/lib-serde`,
+		`build/old-crate/${stale}/out/old`,
+		'build/serde/notes',
+		'stash-app'
+	]) {
+		touch(at(rel));
+	}
+	const before = fs.statSync(at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)).mtimeMs;
+
+	const messages = [
+		{reason: 'compiler-artifact', package_id: 'path+file:///w/lib#stash-lib@0.1.0', fresh: true, filenames: [at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)]},
+		{reason: 'compiler-artifact', package_id: 'path+file:///w/app#stash-app@0.1.0', fresh: true, filenames: [at('stash-app')], executable: at('stash-app')},
+		{reason: 'build-script-executed', package_id: 'registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0', out_dir: at(`build/serde/${serde}/out`)}
+	]
+		.map((m) => JSON.stringify(m))
+		.join('\n');
+
+	const units = parseUnits(messages);
+	assert.deepStrictEqual([...units.workspace], [lib], 'the per-unit layout left the workspace unit unnamed');
+	assert.deepStrictEqual([...units.registry], [serde], 'the per-unit layout left the registry unit unnamed');
+	assert.deepStrictEqual(
+		unitEntries(profile).map((e) => e.rel),
+		[`build/stash-lib/${lib}`, `build/stash-app/${app}`, `build/serde/${serde}`, `build/old-crate/${stale}`].sort(),
+		'the per-unit entries did not read as units'
+	);
+
+	units.members = ['stash-app', 'stash-lib', 'stash_lib'];
+	assert.deepStrictEqual(sortOut(profile, units, stash), {stashed: 2, removed: 1});
+	assert.ok(fs.existsSync(at(`build/serde/${serde}/out/libserde-${serde}.rlib`)), 'a registry unit was taken');
+	assert.ok(!fs.existsSync(at(`build/stash-lib/${lib}`)), 'a workspace unit stayed in the cached dir');
+	assert.ok(!fs.existsSync(at(`build/old-crate/${stale}`)), 'a stale unit survived');
+	assert.ok(fs.existsSync(at('build/serde/notes')), 'a file that is no unit was taken');
+	for (const pkg of ['build/old-crate', 'build/stash-app', 'build/stash-lib']) {
+		assert.ok(!fs.existsSync(at(pkg)), `${pkg} stayed in the entry as an empty dir`);
+	}
+
+	assert.strictEqual(putBack(stash, profile), 2);
+	assert.ok(fs.existsSync(at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)), 'a workspace unit did not come back');
+	assert.ok(fs.existsSync(at(`build/stash-app/${app}/fingerprint/bin-stash-app`)), 'the bin unit did not come back');
+	assert.strictEqual(fs.statSync(at(`build/stash-lib/${lib}/out/libstash_lib-${lib}.rlib`)).mtimeMs, before, 'a put-back unit has a new mtime, so cargo rebuilds it');
+	assert.ok(!fs.existsSync(stash), 'the stash was left behind');
+
+	const old = new Date(Date.now() - 60_000);
+	fs.utimesSync(at(`build/serde/${serde}/fingerprint/lib-serde`), old, old);
+	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), []);
+	touch(at(`build/serde/${serde}/fingerprint/lib-serde`));
+	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), ['registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0']);
 });
 
 test('sorting refuses a query that named no unit, which would delete every entry', () => {
@@ -177,7 +243,9 @@ test('a build through the shim replays to its units, and after the put-back carg
 
 	const units = queryUnits(calls, realCargo);
 	assert.deepStrictEqual(units.compiled, [], 'the query after a build compiled something');
-	assert.strictEqual(units.workspace.size > 0, true, 'the query named no workspace unit');
+	const cargoVersion = childProcess.execFileSync(realCargo, ['--version'], {encoding: 'utf8'}).trim();
+	const found = unitEntries(path.join(target, 'debug')).map((e) => e.rel);
+	assert.ok(units.workspace.size > 0, `the query named no workspace unit (${cargoVersion}); the profile dir holds [${found.join(' ')}]`);
 
 	const profile = path.join(target, 'debug');
 	const stash = path.join(root, 'stash');
