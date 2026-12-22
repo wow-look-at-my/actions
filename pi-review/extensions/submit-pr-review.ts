@@ -1,4 +1,4 @@
-/** Registers add_pr_comment and finish_review. Needs GITHUB_TOKEN, GITHUB_REPOSITORY and GITHUB_EVENT_PATH. */
+/** Registers add_pr_comment and finish_review. */
 
 import * as fs from "node:fs";
 

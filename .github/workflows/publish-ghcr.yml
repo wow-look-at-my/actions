@@ -47,11 +47,10 @@ jobs:
   publish-ghcr:
     runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || vars.CI_RUNNER_DIND || 'ubuntu-latest' }}
     permissions:
-      id-token: write
+      id-token: write # the ghcr step mints an OIDC token when it falls back to secret-server
       contents: read # a private caller repo cannot be checked out without it
       packages: write
       actions: read
-      id-token: write # the ghcr step mints an OIDC token when it falls back to secret-server
     steps:
       - uses: actions/checkout@v4
 

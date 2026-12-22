@@ -7,7 +7,7 @@ Composite GitHub Action that:
 1. Writes `~/.pi/agent/models.json` and `~/.pi/agent/settings.json` to mirror the local pi setup.
 2. Hands off to [`shaftoe/pi-coding-agent-action@v2`](https://github.com/shaftoe/pi-coding-agent-action), which uses the pi SDK programmatically.
 
-Defaults: provider `llama-server`, endpoint `https://llama.pazer.ai/v1`, model `ggml-org/gemma-4-26B-A4B-it-GGUF:Q8_0` (Gemma 4 26B). Reasoning is on, thinking level `high`, context window `262144`, max tokens `16384`. The compat flags `supportsDeveloperRole: false` and `supportsReasoningEffort: false` suit the OpenAI-compatible llama-server endpoint.
+Defaults. Reasoning is on, thinking level `high`, context window `262144`, max tokens `16384`. The compat flags `supportsDeveloperRole: false` and `supportsReasoningEffort: false` suit the OpenAI-compatible llama-server endpoint.
 
 The API key in the local `models.json` is a literal value. The action replaces it with an env var reference (default `LLAMA_API_KEY`) populated by `secret-server` over OIDC, so the literal key never lands in the repo.
 
@@ -15,7 +15,9 @@ The API key in the local `models.json` is a literal value. The action replaces i
 
 Earlier iterations ran `pi -p` from a shell script. That approach was silent in CI, because Node.js block-buffers `process.stdout` when it is not a TTY. Pi's writes queued in the OS buffer until pi exited or the workflow was cancelled, so the action looked dead. Switching to `pi --mode json | jq` did not fix it. The buffering happens before the pipe.
 
-`shaftoe/pi-coding-agent-action` uses the pi SDK directly, as opencode does. Thinking deltas reach stdout as they arrive. The CI log shows them. Text deltas are accumulated, and the response is posted as a PR comment. Re-implementing that machinery in-tree takes hundreds of lines of TypeScript and its own build pipeline. Delegating to a maintained external action is much cheaper.
+`shaftoe/pi-coding-agent-action` uses the pi SDK directly, as opencode does. Thinking deltas reach stdout as they arrive. The CI log shows them. Text deltas are accumulated. The response is posted as a PR comment. Re-implementing that machinery in-tree takes hundreds of lines of TypeScript and its own build pipeline.
+
+Delegating to a maintained external action is much cheaper.
 
 ## Structure
 
@@ -39,7 +41,7 @@ Earlier iterations ran `pi -p` from a shell script. That approach was silent in 
 
 ## Development
 
-Composite action with one shell script - no build step. Edit `action.yml`, `configure.sh`, or `review-prompt.md` directly. Keep the executable bit on shell scripts (`chmod +x *.sh`), which git preserves.
+Composite action with one shell script - no build step. Keep the executable bit on shell scripts (`chmod +x *.sh`), which git preserves.
 
 ### Testing
 
