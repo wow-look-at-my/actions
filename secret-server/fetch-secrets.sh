@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Prints the secrets JSON the server at $SECRET_SERVER_URL gives $OIDC_TOKEN.
+# Prints the secrets JSON the server at $SECRET_SERVER_URL gives this job's OIDC identity.
 set -uo pipefail
 
-source "$(dirname "${BASH_SOURCE[0]}")/retry.sh"
+here="$(dirname "${BASH_SOURCE[0]}")"
+source "${here}/retry.sh"
+
+oidc_token() {
+	bash "${here}/fetch-oidc-token.sh"
+}
 
 # Cloudflare answers for an origin it cannot reach with "error code: NNNN", under
 # a status of its own choice. That is an outage, not the server's verdict, so it
@@ -21,4 +26,4 @@ judge_secrets() {
 	return 2
 }
 
-retry_get "${SECRET_SERVER_URL}/github/v1/secrets" "${OIDC_TOKEN}" judge_secrets
+retry_get "${SECRET_SERVER_URL}/github/v1/secrets" oidc_token judge_secrets
