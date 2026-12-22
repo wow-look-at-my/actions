@@ -38,6 +38,35 @@ test('an entry hash is the 16-hex stem suffix, with or without an extension', ()
 	assert.strictEqual(entryHash('serde-1111'), null);
 });
 
+test('an entry answers to the hash cargo printed, whatever length that hash has', () => {
+	const longer = '0123456789abcdef0123456789abcdef';
+	assert.strictEqual(entryHash(`libserde-${longer}.rlib`), longer);
+	assert.strictEqual(entryHash(`serde-${longer}`), longer);
+	assert.strictEqual(entryHash('serde-0123456'), null, 'a token shorter than any cargo hash is not one');
+});
+
+test('a unit whose hash is longer than the old 16-hex form is still read', () => {
+	const line = JSON.stringify({reason: 'compiler-artifact', package_id: 'path+file:///w/app#0.1.0', fresh: true, filenames: [`/t/debug/deps/libapp-0123456789abcdef0123456789abcdef.rlib`]});
+	assert.deepStrictEqual([...parseUnits(line).workspace], ['0123456789abcdef0123456789abcdef']);
+});
+
+test("an artifact in the per-package build dir answers to that dir's hash", () => {
+	const hash = '61757a1a6672fb18';
+	const line = JSON.stringify({
+		reason: 'compiler-artifact',
+		package_id: 'path+file:///w/lib#stash-lib@0.1.0',
+		fresh: true,
+		filenames: [`/t/debug/build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`, `/t/debug/build/stash-lib/${hash}/out/libstash_lib-${hash}.rmeta`]
+	});
+	assert.deepStrictEqual([...parseUnits(line).workspace], [hash]);
+});
+
+test('an out dir in the per-package build dir names its unit too', () => {
+	const hash = '61757a1a6672fb18';
+	const line = JSON.stringify({reason: 'build-script-executed', package_id: 'registry+https://x#buildy@1.0.0', out_dir: `/t/debug/build/buildy/${hash}/out`});
+	assert.deepStrictEqual([...parseUnits(line).registry], [hash]);
+});
+
 test('profile dirs are the parents of cached deps, build and .fingerprint paths', () => {
 	assert.deepStrictEqual(
 		profileDirs(['~/.cargo/registry/cache', 'target/debug/deps', 'target/debug/build/', 'target/x/release/.fingerprint']),
@@ -158,6 +187,39 @@ test('a per-unit profile dir names its units, sorts them and puts them back', ()
 	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), []);
 	touch(at(`build/serde/${serde}/fingerprint/lib-serde`));
 	assert.deepStrictEqual(compiledSince([profile], units, Date.now() - 30_000), ['registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0']);
+});
+
+test('profile entries answer to the hash cargo put in them, in either layout', () => {
+	const root = tmp('entries');
+	const profile = path.join(root, 'target/debug');
+	const hash = '61757a1a6672fb18';
+	touch(path.join(profile, `deps/libserde-${H_SERDE}.rlib`));
+	touch(path.join(profile, `build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`));
+	touch(path.join(profile, '.fingerprint/.cargo-lock'));
+	assert.deepStrictEqual(
+		unitEntries(profile).map((entry) => [entry.rel, entry.hash]),
+		[
+			[`deps/libserde-${H_SERDE}.rlib`, H_SERDE],
+			[`build/stash-lib/${hash}`, hash]
+		]
+	);
+});
+
+test('a workspace unit kept in the per-package build dir is stashed and put back', () => {
+	const root = tmp('nested');
+	const profile = path.join(root, 'target/debug');
+	const stash = path.join(root, 'stash');
+	const hash = '61757a1a6672fb18';
+	const unit = path.join(profile, `build/stash-lib/${hash}/out/libstash_lib-${hash}.rlib`);
+	touch(unit);
+	touch(path.join(profile, `deps/libserde-${H_SERDE}.rlib`));
+	const units = parseUnits(messages(profile));
+	units.workspace.add(hash);
+	assert.deepStrictEqual(sortOut(profile, units, stash), {stashed: 1, removed: 0});
+	assert.ok(!fs.existsSync(path.join(profile, `build/stash-lib/${hash}`)), 'the workspace unit stayed in the cached dir');
+	assert.ok(fs.existsSync(path.join(profile, `deps/libserde-${H_SERDE}.rlib`)), 'a registry entry the build used was taken');
+	assert.strictEqual(putBack(stash, profile), 1);
+	assert.ok(fs.existsSync(unit), 'the workspace unit did not come back, so the next step compiles it again');
 });
 
 test('sorting refuses a query that named no unit, which would delete every entry', () => {
