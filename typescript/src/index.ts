@@ -17,6 +17,7 @@ import { highlightSource } from './highlight';
 import { CommentBlock, findCommentBlocks } from './comments';
 import { unnamedStepMessage, unnamedSteps, WorkflowDoc } from './step-name';
 import { actionsRoot, containerPath } from './container-path';
+import { tscName } from './tsc-name';
 import { installTsLoader } from './ts-loader';
 
 type ShellArg = string | number | boolean | null | undefined | string[];
@@ -415,8 +416,8 @@ function typeCheck(source: string, entryFile: string): readonly ts.Diagnostic[] 
 	const opts: ts.CompilerOptions = { ...baseCompilerOptions(), noEmit: true, allowImportingTsExtensions: true };
 
 	const sources = new Map<string, string>([
-		[entryFile, source],
-		[GLOBALS_VIRTUAL_FILE, GLOBALS_DTS],
+		[tscName(entryFile), source],
+		[tscName(GLOBALS_VIRTUAL_FILE), GLOBALS_DTS],
 	]);
 	const host = ts.createCompilerHost(opts);
 	const originalReadFile = host.readFile.bind(host);
@@ -424,11 +425,11 @@ function typeCheck(source: string, entryFile: string): readonly ts.Diagnostic[] 
 	const originalGetSourceFile = host.getSourceFile.bind(host);
 	const originalDirectoryExists = host.directoryExists?.bind(host);
 
-	host.readFile = (fileName) => sources.get(fileName) ?? originalReadFile(toContainer(fileName));
-	host.fileExists = (fileName) => sources.has(fileName) || originalFileExists(toContainer(fileName));
+	host.readFile = (fileName) => sources.get(tscName(fileName)) ?? originalReadFile(toContainer(fileName));
+	host.fileExists = (fileName) => sources.has(tscName(fileName)) || originalFileExists(toContainer(fileName));
 	if (originalDirectoryExists) host.directoryExists = (dir) => originalDirectoryExists(toContainer(dir));
 	host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) => {
-		const synthetic = sources.get(fileName);
+		const synthetic = sources.get(tscName(fileName));
 		if (synthetic !== undefined) {
 			return ts.createSourceFile(fileName, synthetic, languageVersion, true);
 		}
@@ -468,7 +469,7 @@ function formatDiagnostic(d: ts.Diagnostic, label: string, lineMap: number[], en
 	const message = ts.flattenDiagnosticMessageText(d.messageText, '\n');
 	if (d.file && d.start !== undefined) {
 		const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
-		if (d.file.fileName !== entryFile) {
+		if (tscName(d.file.fileName) !== tscName(entryFile)) {
 			// A module the entry imports is checked as written, so its lines need no mapping.
 			return `${path.relative(path.dirname(entryFile), d.file.fileName)}:${line + 1}:${character + 1}: error TS${d.code}: ${message}`;
 		}
