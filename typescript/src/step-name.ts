@@ -1,4 +1,5 @@
-// An unnamed step shows in the log as the action it runs.
+// An unnamed step shows in the log as the action it runs, so every unnamed
+// typescript step reads `Run wow-look-at-my/actions@typescript#latest`.
 
 export interface WorkflowStep {
 	name?: unknown;

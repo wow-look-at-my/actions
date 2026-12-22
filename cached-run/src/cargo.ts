@@ -5,7 +5,8 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HASH = /(?:^|-)([0-9a-f]{16})(?:\.[^/]*)?$/;
+// The token is cargo's to choose, so its length and alphabet are not pinned here.
+const HASH = /(?:^|-)([0-9A-Za-z]{8,64})(?:\.[^/]*)?$/;
 const SUBDIRS = ['deps', 'build', '.fingerprint'];
 
 export function entryHash(name: string): string | null {
@@ -18,7 +19,7 @@ export function entryHash(name: string): string | null {
  * `build/<package>-<hash>`. The per-unit layout puts each unit in `build/<package>/<hash>/`.
  */
 export function artifactHash(file: string): string | null {
-	for (const pattern of [/\/(?:deps|build)\/[^/]*-([0-9a-f]{16})(?:\.|\/|$)/, /\/(?:deps|build)\/[^/]+\/([0-9a-f]{16})(?:\/|$)/]) {
+	for (const pattern of [/\/(?:deps|build)\/[^/]*-([0-9A-Za-z]{8,64})(?:\.|\/|$)/, /\/(?:deps|build)\/[^/]+\/([0-9A-Za-z]{8,64})(?:\/|$)/]) {
 		const match = pattern.exec(file);
 		if (match !== null) {
 			return match[1];
@@ -223,7 +224,7 @@ export function isMemberEntry(entry: string, members: string[]): boolean {
 			return true;
 		}
 		for (const stem of [`${name}-`, `${under}-`, `lib${under}-`]) {
-			if (entry.startsWith(stem) && /^[0-9a-f]{16}(\.[^/]*)?$/.test(entry.slice(stem.length))) {
+			if (entry.startsWith(stem) && /^[0-9A-Za-z]{8,64}(\.[^/]*)?$/.test(entry.slice(stem.length))) {
 				return true;
 			}
 		}
