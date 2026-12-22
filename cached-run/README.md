@@ -17,7 +17,7 @@ The cache is buildhost's (`buildhost-cache-restore` and `buildhost-cache-save`),
 
 - Puts `set -euo pipefail` in front of your script. A failing command then stops it.
 - Adds `touch <sentinel>` at the end and saves the cache only when that file appears. A script that hits its own `exit 0` or an `exec` saves nothing.
-- Hashes the full script text, the sorted path list, `runner.os`, `runner.arch` and the `key` input into one digest. A reorder of the paths does not change it.
+- A reorder of the paths does not change it.
 
 ## Inputs
 
@@ -31,7 +31,7 @@ The cache is buildhost's (`buildhost-cache-restore` and `buildhost-cache-save`),
 | `skip-on-hit` | `true` | Skip the script on an exact hit. Set it false for a warm cache. |
 | `save-on` | `default-branch` | Which refs may write an entry: `default-branch` or `any`. |
 
-Outputs: `cache-key`, `cache-hit`, `cache-matched-key`, `skipped`, `cache-saved`, `save-allowed`.
+Outputs.
 
 ## The environment the script exports
 
@@ -107,7 +107,7 @@ An event that carries no repository leaves the default branch unknown. The actio
 
 ## Cargo dependencies
 
-Cargo mode needs no input. It turns on when `paths` names a profile dir's `deps`, `build` or `.fingerprint`, and the working directory is in a cargo workspace.
+Cargo mode needs no input.
 
 ```yaml
 - uses: wow-look-at-my/actions@cached-run#latest
@@ -126,7 +126,7 @@ Cargo mode needs no input. It turns on when `paths` names a profile dir's `deps`
 - **Key.** The key follows the resolved registry and git dependencies with their features. It also follows `rustc -vV`, the toolchain file, `.cargo/config.toml`, the root `[profile.*]` tables and the `CARGO_PROFILE_*`/`RUSTFLAGS` environment. A lint table, a comment or a path dependency moves none of that. The plan step logs every input in a group before it hashes them, so runs' logs diff to the input that moved the key.
 - **Fallback.** Unless `restore-keys` is set, a new key restores the newest older entry of the same label, and the build compiles only the difference.
 - **Recorded builds.** While the script runs, a `cargo` shim sits first on `PATH`. It records each call's arguments, directory and environment, then execs the real cargo, so the output is the build's own. A cargo run by absolute path bypasses it.
-- **What is saved.** After the script, each recorded build replays as a no-op query with `--message-format=json`, which names every unit the build used. A workspace entry leaves the entry before the save and comes back after it, because cargo cannot reuse one on another checkout. An entry that no unit claims is left from an older dependency set and is removed, so a fallback never grows the entry.
+- **What is saved.** After the script, each recorded build replays as a no-op query with `--message-format=json`, which names every unit the build used. A workspace entry leaves the entry before the save and comes back after it, because cargo cannot reuse one on another checkout. An entry that no unit claims is left from an older dependency set and is removed, so a fallback never grows the entry. An entry is read in both layouts cargo writes. The flat one, which names the hash in the file (`deps/<name>-<hash>`, `.fingerprint/<package>-<hash>`), and the per-unit one of cargo 1.100, which puts each unit in `build/<package>/<hash>/`. That layout has no `deps` or `.fingerprint`, so `target/debug/build` alone holds the whole profile.
 - **Mismatch.** A replay that compiles anything fails the step, because its unit list will then delete good artifacts. A script that ran no cargo build saves its dirs as they are, with a warning.
 - **Missed inputs.** With `skip-on-hit: false`, an exact hit still runs the script. A registry unit that compiles then raises a warning that names it, because the key missed an input that changes the build set.
 

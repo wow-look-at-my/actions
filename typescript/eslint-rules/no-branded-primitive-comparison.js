@@ -236,7 +236,6 @@ const rule = createRule({
 		}
 
 		return {
-			// `a === b`, `a !== b`, `a == b`, `a != b`
 			BinaryExpression(node) {
 				if (
 					node.operator !== '===' &&
